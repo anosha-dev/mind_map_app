@@ -6,63 +6,23 @@ class AboutScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: const Color(0xFFF5F5FA),
-      body: SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.all(18),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                children: [
-                  IconButton(
-                    icon: const Icon(Icons.arrow_back, color: Colors.black),
-                    onPressed: () => Navigator.pop(context),
-                  ),
-                  const SizedBox(width: 8),
-                  const Text(
-                    'About',
-                    style: TextStyle(
-                      fontSize: 22,
-                      fontWeight: FontWeight.bold,
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 20),
-              Expanded(
-                child: Container(
-                  width: double.infinity,
-                  padding: const EdgeInsets.all(20),
-                  decoration: BoxDecoration(
-                    color: Colors.white,
-                    borderRadius: BorderRadius.circular(20),
-                  ),
-                  child: const Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        'Privacy Policy',
-                        style: TextStyle(
-                          fontSize: 20,
-                          fontWeight: FontWeight.bold,
-                        ),
-                      ),
-                      SizedBox(height: 15),
-                      Text(
-                        'We value your privacy. This app does not collect, store, or share your personal information with third parties. Any data you provide is used solely to improve your experience.\n\n'
-                            'You have full control over your data and can delete it at any time.',
-                        style: TextStyle(
-                          fontSize: 13,
-                          color: Colors.black87,
-                          height: 1.5,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ],
+      appBar: AppBar(title: const Text('About', style: TextStyle(fontWeight: FontWeight.w900))),
+      body: SingleChildScrollView(
+        padding: const EdgeInsets.all(24),
+        child: Card(
+          elevation: 0,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(28), side: const BorderSide(color: Colors.black87, width: 1.3)),
+          child: Padding(
+            padding: const EdgeInsets.all(22),
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: const [
+              Text('Privacy Policy', style: TextStyle(fontSize: 29, fontWeight: FontWeight.w900)),
+              SizedBox(height: 25),
+              Text('We value your privacy. This frontend-only app does not send your information to a backend server. Your name, email, project data and selected images are handled locally by the running app session.', style: TextStyle(fontSize: 16, height: 1.45, fontWeight: FontWeight.w600)),
+              SizedBox(height: 22),
+              Text('No online account service, database, or cloud storage is connected in this version. You can delete projects and clear the current session from the app. A production backend can be added later without changing the frontend interaction flow.', style: TextStyle(fontSize: 16, height: 1.45, fontWeight: FontWeight.w600)),
+              SizedBox(height: 25),
+              Center(child: Text('Version 1.0.0 • Frontend', style: TextStyle(color: Colors.grey))),
+            ]),
           ),
         ),
       ),

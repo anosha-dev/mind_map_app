@@ -1,15 +1,22 @@
 name: mind_map_navigation_screens
-description: Navigation screens for Mind Map and Diagram app
+description: Frontend-only Mind Map and Diagram Flutter app.
 publish_to: 'none'
 version: 1.0.0+1
+
 environment:
-  sdk: '>=3.4.0 <4.0.0'
+  sdk: '>=3.10.0 <4.0.0'
+  flutter: '>=3.38.0'
+
 dependencies:
   flutter:
     sdk: flutter
+  image_picker: ^1.2.4
+  share_plus: ^13.3.1
+
 dev_dependencies:
   flutter_test:
     sdk: flutter
-  flutter_lints: ^5.0.0
+  flutter_lints: ^6.0.0
+
 flutter:
   uses-material-design: true
