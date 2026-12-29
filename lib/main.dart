@@ -1,9 +1,17 @@
 import 'package:flutter/material.dart';
 import 'screens/splash_screen.dart';
 import 'utils/helpers.dart';
+import 'package:firebase_core/firebase_core.dart';
+import 'firebase_options.dart';
+import 'package:firebase_auth/firebase_auth.dart';
 
-void main() {
+Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  await Firebase.initializeApp(options: DefaultFirebaseOptions.currentPlatform);
+
+  print("Firebase Current User: ${FirebaseAuth.instance.currentUser?.email}");
+  print("Firebase UID: ${FirebaseAuth.instance.currentUser?.uid}");
+
   runApp(const MindMapApp());
 }
 
