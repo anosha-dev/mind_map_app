@@ -15,17 +15,53 @@ class CanvasItem {
     this.bold = true,
     this.shape = CanvasShape.rectangle,
     this.imagePath,
-  });
+    double? width,
+    double? height,
+  })  : width = width ?? defaultSize(type, shape).width,
+        height = height ?? defaultSize(type, shape).height;
 
   final int id;
   CanvasItemType type;
   String text;
-  Offset position;
+  Offset position; // top-left corner on the canvas
   Color color;
   double fontSize;
   bool bold;
   CanvasShape shape;
   String? imagePath;
+  double width;
+  double height;
+
+  Rect get rect => position & Size(width, height);
+
+  static Size defaultSize(CanvasItemType type, CanvasShape shape) {
+    switch (type) {
+      case CanvasItemType.node:
+        return const Size(140, 60);
+      case CanvasItemType.text:
+        return const Size(160, 48);
+      case CanvasItemType.image:
+        return const Size(170, 130);
+      case CanvasItemType.shape:
+        if (shape == CanvasShape.circle) return const Size(110, 110);
+        if (shape == CanvasShape.diamond) return const Size(140, 110);
+        return const Size(140, 80);
+    }
+  }
+
+  CanvasItem copy({int? id, Offset? position}) => CanvasItem(
+    id: id ?? this.id,
+    type: type,
+    text: text,
+    position: position ?? this.position,
+    color: color,
+    fontSize: fontSize,
+    bold: bold,
+    shape: shape,
+    imagePath: imagePath,
+    width: width,
+    height: height,
+  );
 }
 
 class Project {

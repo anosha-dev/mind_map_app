@@ -1,5 +1,10 @@
 import 'dart:io';
+import 'dart:math' as math;
+import 'dart:ui' as ui;
+import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/gestures.dart' show PointerScrollEvent;
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:share_plus/share_plus.dart';
 import '../models/project.dart';
@@ -15,551 +20,989 @@ class CanvasTab extends StatefulWidget {
   State<CanvasTab> createState() => _CanvasTabState();
 }
 
-class _CanvasTabState extends State<CanvasTab> {
-  final ImagePicker picker = ImagePicker();
-  String selectedTool = 'Select';
-  int zoom = 100;
-  int? selectedItemId;
-  int? connectorStartId;
-  bool saved = true;
-  List<Offset>? currentStroke;
+class _Snapshot {
+  _Snapshot(Project p)
+      : items = p.items.map((e) => e.copy()).toList(),
+        connectors = p.connectors.map((e) => List<int>.from(e)).toList(),
+        strokes = p.strokes.map((e) => List<Offset>.from(e)).toList();
 
-  final tools = const [
-    ['Select', Icons.select_all],
-    ['Connector', Icons.timeline],
-    ['Node', Icons.account_tree_outlined],
-    ['Shapes', Icons.category_outlined],
-    ['Text', Icons.text_fields],
-    ['Font', Icons.text_format],
-    ['Style', Icons.palette_outlined],
-    ['Gallery', Icons.image_outlined],
-    ['Draw', Icons.draw_outlined],
-  ];
+  final List<CanvasItem> items;
+  final List<List<int>> connectors;
+  final List<List<Offset>> strokes;
+}
+
+enum _Drag { none, pan, move, resize, draw, erase, zoom }
+
+class _CanvasTabState extends State<CanvasTab> {
+  final picker = ImagePicker();
+  final boundaryKey = GlobalKey();
+  final List<_Snapshot> undoList = [];
+  final List<_Snapshot> redoList = [];
+
+  String tool = 'Select';
+  CanvasShape shapeToAdd = CanvasShape.rectangle;
+  int? selectedId;
+  int? connectFromId;
+
+  double scale = 1;
+  Offset pan = Offset.zero;
+  Size viewSize = Size.zero;
+
+  _Drag drag = _Drag.none;
+  Offset downPoint = Offset.zero;
+  Offset lastPoint = Offset.zero;
+  double startScale = 1;
+  bool historySaved = false;
+
+  static const tools = <String, IconData>{
+    'Select': Icons.near_me_outlined,
+    'Connect': Icons.timeline,
+    'Node': Icons.account_tree_outlined,
+    'Shapes': Icons.category_outlined,
+    'Text': Icons.text_fields,
+    'Font': Icons.text_format,
+    'Style': Icons.palette_outlined,
+    'Gallery': Icons.image_outlined,
+    'Draw': Icons.draw_outlined,
+    'Erase': Icons.auto_fix_normal,
+  };
 
   Project? get project => widget.project;
+
+  CanvasItem? itemById(int? id) {
+    for (final item in project?.items ?? <CanvasItem>[]) {
+      if (item.id == id) return item;
+    }
+    return null;
+  }
 
   @override
   void didUpdateWidget(covariant CanvasTab oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.project?.id != widget.project?.id) {
-      selectedItemId = null;
-      connectorStartId = null;
-      selectedTool = 'Select';
-      saved = true;
+      undoList.clear();
+      redoList.clear();
+      selectedId = null;
+      connectFromId = null;
+      tool = 'Select';
+      scale = 1;
+      pan = Offset.zero;
     }
   }
 
-  void markChanged() {
-    final p = project;
-    if (p == null) return;
-    p.touch();
-    saved = false;
-    if (appPreferences.autoSave) saved = true;
-    setState(() {});
+  // ---------- history ----------
+  void saveHistory() {
+    undoList.add(_Snapshot(project!));
+    if (undoList.length > 40) undoList.removeAt(0);
+    redoList.clear();
+    project!.touch();
   }
 
-  void chooseTool(String tool) {
+  void restore(List<_Snapshot> from, List<_Snapshot> to) {
+    if (from.isEmpty || project == null) return;
+    to.add(_Snapshot(project!));
+    final s = from.removeLast();
     setState(() {
-      selectedTool = tool;
-      connectorStartId = null;
+      project!.items
+        ..clear()
+        ..addAll(s.items);
+      project!.connectors
+        ..clear()
+        ..addAll(s.connectors);
+      project!.strokes
+        ..clear()
+        ..addAll(s.strokes);
+      selectedId = null;
+      connectFromId = null;
     });
-    if (tool == 'Connector') showMessage(context, 'Tap one item, then tap another item to connect them.');
-    if (tool == 'Node') showMessage(context, 'Tap anywhere on the canvas to add a node.');
-    if (tool == 'Text') showMessage(context, 'Tap anywhere on the canvas and write your text.');
-    if (tool == 'Shapes') showMessage(context, 'Tap anywhere on the canvas to add a shape.');
-    if (tool == 'Draw') showMessage(context, 'Drag on the canvas to draw.');
-    if (tool == 'Font') showMessage(context, 'Tap a text item to change its font size and weight.');
-    if (tool == 'Style') showMessage(context, 'Tap an item to change its color/style.');
-    if (tool == 'Gallery') _pickGallery();
   }
 
-  void onCanvasTap(Offset position) {
-    if (project == null) return;
-    switch (selectedTool) {
-      case 'Node':
-        _addItem(CanvasItemType.node, 'New Node', position);
-        break;
-      case 'Text':
-        _showTextDialog(position);
-        break;
-      case 'Shapes':
-        _showShapeDialog(position);
-        break;
-      case 'Select':
-        setState(() => selectedItemId = null);
-        break;
+  // ---------- helpers ----------
+  Offset toCanvas(Offset screen) => (screen - pan) / scale;
+
+  CanvasItem? itemAt(Offset point) {
+    for (final item in project!.items.reversed) {
+      if (item.rect.inflate(4).contains(point)) return item;
     }
+    return null;
   }
 
-  void _addItem(CanvasItemType type, String text, Offset position, {String? imagePath, CanvasShape shape = CanvasShape.rectangle}) {
-    final p = project!;
-    final id = p.items.isEmpty ? 1 : p.items.map((e) => e.id).reduce((a, b) => a > b ? a : b) + 1;
+  int nextId() => project!.items.fold<int>(0, (m, e) => math.max(m, e.id)) + 1;
+
+  void zoomTo(double value, Offset focal) {
+    final point = toCanvas(focal);
+    setState(() {
+      scale = value.clamp(0.4, 3.0).toDouble();
+      pan = focal - point * scale;
+    });
+  }
+
+  void fitToScreen() {
+    final points = <Offset>[
+      for (final i in project!.items) ...[i.rect.topLeft, i.rect.bottomRight],
+      for (final s in project!.strokes) ...s,
+    ];
+    if (points.isEmpty) return;
+    var box = Rect.fromPoints(points.first, points.first);
+    for (final p in points) {
+      box = box.expandToInclude(Rect.fromPoints(p, p));
+    }
+    setState(() {
+      scale = math
+          .min(viewSize.width / (box.width + 60),
+          viewSize.height / (box.height + 60))
+          .clamp(0.4, 1.5)
+          .toDouble();
+      pan = viewSize.center(Offset.zero) - box.center * scale;
+    });
+  }
+
+  // ---------- add and edit items ----------
+  void addItem(CanvasItemType type, String text, Offset center,
+      {String? imagePath}) {
+    final shape =
+    type == CanvasItemType.shape ? shapeToAdd : CanvasShape.rectangle;
+    final size = CanvasItem.defaultSize(type, shape);
+    saveHistory();
     final item = CanvasItem(
-      id: id,
+      id: nextId(),
       type: type,
       text: text,
-      position: position,
-      color: type == CanvasItemType.shape ? const Color(0xFFDDF5E5) : const Color(0xFFE8DEFF),
       shape: shape,
       imagePath: imagePath,
+      position: center - Offset(size.width / 2, size.height / 2),
+      color: type == CanvasItemType.shape
+          ? const Color(0xFFDDF5E5)
+          : const Color(0xFFE8DEFF),
     );
-    p.items.add(item);
-    selectedItemId = id;
-    markChanged();
-    showMessage(context, '$text added. Select it to edit or drag it to move it.');
+    setState(() {
+      project!.items.add(item);
+      selectedId = item.id;
+      tool = 'Select';
+    });
   }
 
-  void _selectItem(CanvasItem item) {
-    if (selectedTool == 'Connector') {
-      if (connectorStartId == null) {
-        setState(() => connectorStartId = item.id);
-        showMessage(context, 'First item selected. Now tap another item.');
-      } else if (connectorStartId != item.id) {
-        final exists = project!.connectors.any((pair) =>
-        (pair[0] == connectorStartId && pair[1] == item.id) ||
-            (pair[0] == item.id && pair[1] == connectorStartId));
-        if (!exists) {
-          project!.connectors.add([connectorStartId!, item.id]);
-          markChanged();
-        }
-        setState(() => connectorStartId = null);
-        showMessage(context, exists ? 'Connector already exists.' : 'Connector added.');
-      }
-      return;
-    }
-
-    setState(() => selectedItemId = item.id);
-    if (selectedTool == 'Select') _showItemEditor(item);
-    if (selectedTool == 'Font') _showFontDialog(item);
-    if (selectedTool == 'Style') _showStyleDialog(item);
+  void duplicateSelected() {
+    final item = itemById(selectedId);
+    if (item == null) return;
+    saveHistory();
+    final copy = item.copy(
+        id: nextId(), position: item.position + const Offset(24, 24));
+    setState(() {
+      project!.items.add(copy);
+      selectedId = copy.id;
+    });
   }
 
-  Future<void> _showTextDialog(Offset position) async {
-    final controller = TextEditingController();
-    final text = await showDialog<String>(
+  void changeLayer({required bool toFront}) {
+    final item = itemById(selectedId);
+    if (item == null) return;
+    saveHistory();
+    setState(() {
+      project!.items.remove(item);
+      toFront ? project!.items.add(item) : project!.items.insert(0, item);
+    });
+  }
+
+  Future<String?> askText(String title, [String initial = '']) {
+    return showDialog<String>(
       context: context,
-      builder: (_) => AlertDialog(
-        title: const Text('Add Text'),
-        content: TextField(
-          controller: controller,
-          autofocus: true,
-          maxLines: 3,
-          maxLength: 120,
-          decoration: const InputDecoration(labelText: 'Write your text', hintText: 'Example: Biology'),
-        ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
-          FilledButton(onPressed: () => Navigator.pop(context, controller.text.trim()), child: const Text('Add')),
-        ],
-      ),
+      builder: (_) => _TextDialog(title: title, initial: initial),
     );
-    controller.dispose();
-    if (text == null || text.isEmpty) return;
-    _addItem(CanvasItemType.text, text, position);
   }
 
-  Future<void> _showShapeDialog(Offset position) async {
-    final shape = await showDialog<CanvasShape>(
-      context: context,
-      builder: (_) => AlertDialog(
-        title: const Text('Choose Shape'),
-        content: Column(mainAxisSize: MainAxisSize.min, children: [
-          _shapeChoice('Rectangle', CanvasShape.rectangle, Icons.crop_square),
-          _shapeChoice('Circle', CanvasShape.circle, Icons.circle_outlined),
-          _shapeChoice('Diamond', CanvasShape.diamond, Icons.diamond_outlined),
-        ]),
-      ),
-    );
-    if (shape == null) return;
-    _addItem(CanvasItemType.shape, 'Shape', position, shape: shape);
+  Future<void> editText(CanvasItem item) async {
+    if (item.type == CanvasItemType.image) return;
+    final text = await askText('Edit Text', item.text);
+    if (!mounted || text == null) return;
+    saveHistory();
+    setState(() => itemById(item.id)?.text = text);
   }
 
-  Widget _shapeChoice(String title, CanvasShape shape, IconData icon) {
-    return ListTile(leading: Icon(icon, color: purple), title: Text(title), trailing: const Icon(Icons.chevron_right), onTap: () => Navigator.pop(context, shape));
-  }
-
-  Future<void> _showItemEditor(CanvasItem item) async {
-    final controller = TextEditingController(text: item.text);
-    final result = await showDialog<String>(
-      context: context,
-      builder: (_) => AlertDialog(
-        title: Text(item.type == CanvasItemType.text ? 'Edit Text' : 'Edit Item'),
-        content: TextField(controller: controller, maxLength: 120, decoration: const InputDecoration(labelText: 'Text')),
-        actions: [
-          TextButton(
-            onPressed: () {
-              Navigator.pop(context, '__delete__');
-            },
-            child: const Text('Delete'),
-          ),
-          TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
-          FilledButton(onPressed: () => Navigator.pop(context, controller.text.trim()), child: const Text('Save')),
-        ],
-      ),
-    );
-    controller.dispose();
-    if (result == '__delete__') {
-      project!.items.removeWhere((e) => e.id == item.id);
-      project!.connectors.removeWhere((pair) => pair.contains(item.id));
-      selectedItemId = null;
-      markChanged();
-      return;
-    }
-    if (result == null || result.isEmpty) return;
-    item.text = result;
-    markChanged();
-  }
-
-  Future<void> _showFontDialog(CanvasItem item) async {
-    double size = item.fontSize;
-    bool bold = item.bold;
-    final result = await showDialog<bool>(
-      context: context,
-      builder: (_) => StatefulBuilder(
-        builder: (context, setLocal) => AlertDialog(
-          title: const Text('Font'),
-          content: Column(mainAxisSize: MainAxisSize.min, children: [
-            Text('Size: ${size.round()}'),
-            Slider(min: 10, max: 36, divisions: 13, value: size, onChanged: (v) => setLocal(() => size = v)),
-            SwitchListTile(value: bold, onChanged: (v) => setLocal(() => bold = v), title: const Text('Bold')),
-          ]),
-          actions: [
-            TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
-            FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('Apply')),
-          ],
-        ),
-      ),
-    );
-    if (result == true) {
-      item.fontSize = size;
-      item.bold = bold;
-      markChanged();
-    }
-  }
-
-  Future<void> _showStyleDialog(CanvasItem item) async {
-    final colors = <Color>[
-      const Color(0xFFE8DEFF),
-      const Color(0xFFFFE0E5),
-      const Color(0xFFDDF5E5),
-      const Color(0xFFDDEEFF),
-      const Color(0xFFFFF0C2),
-    ];
-    final result = await showDialog<Color>(
-      context: context,
-      builder: (_) => AlertDialog(
-        title: const Text('Style'),
-        content: Wrap(
-          spacing: 12,
-          runSpacing: 12,
-          children: colors.map((color) => InkWell(
-            onTap: () => Navigator.pop(context, color),
-            child: Container(width: 48, height: 48, decoration: BoxDecoration(color: color, shape: BoxShape.circle, border: Border.all(color: Colors.black26))),
-          )).toList(),
-        ),
-      ),
-    );
-    if (result == null) return;
-    item.color = result;
-    markChanged();
-  }
-
-  Future<void> _pickGallery() async {
+  Future<void> pickImage() async {
     if (!appPreferences.galleryAccess) {
       showMessage(context, 'Enable gallery access in Settings first.');
       return;
     }
     try {
-      final file = await picker.pickImage(source: ImageSource.gallery, imageQuality: 90);
-      if (file == null || project == null) return;
-      _addItem(CanvasItemType.image, 'Image', const Offset(90, 120), imagePath: file.path);
-      if (mounted) setState(() => selectedTool = 'Select');
-    } catch (e) {
-      showMessage(context, 'Could not open the gallery.');
+      final file = await picker.pickImage(
+          source: ImageSource.gallery, maxWidth: 1600, imageQuality: 90);
+      if (!mounted || file == null || project == null) return;
+      addItem(CanvasItemType.image, '',
+          toCanvas(viewSize.center(Offset.zero)),
+          imagePath: file.path);
+    } catch (_) {
+      if (mounted) showMessage(context, 'Could not open the gallery.');
     }
   }
 
-  void startDrawing(DragStartDetails details) {
-    if (selectedTool != 'Draw' || project == null) return;
-    currentStroke = [details.localPosition];
-    project!.strokes.add(currentStroke!);
-    markChanged();
+  Future<void> chooseShape() async {
+    final shape = await showModalBottomSheet<CanvasShape>(
+      context: context,
+      builder: (sheet) => SafeArea(
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          for (final s in CanvasShape.values)
+            ListTile(
+              leading: Icon(s == CanvasShape.rectangle
+                  ? Icons.crop_square
+                  : s == CanvasShape.circle
+                  ? Icons.circle_outlined
+                  : Icons.diamond_outlined),
+              title: Text(s.name.toUpperCase()),
+              onTap: () => Navigator.pop(sheet, s),
+            ),
+        ]),
+      ),
+    );
+    if (!mounted) return;
+    if (shape == null) {
+      setState(() => tool = 'Select');
+      return;
+    }
+    shapeToAdd = shape;
+    showMessage(context, 'Tap the canvas to place the ${shape.name}.');
   }
 
-  void updateDrawing(DragUpdateDetails details) {
-    if (selectedTool != 'Draw' || currentStroke == null) return;
-    currentStroke!.add(details.localPosition);
-    setState(() {});
+  void chooseTool(String name) {
+    if (project == null) return;
+    if (name == 'Gallery') {
+      pickImage();
+      return;
+    }
+    final selected = itemById(selectedId);
+    setState(() {
+      tool = name;
+      connectFromId = null;
+    });
+    if (name == 'Shapes') chooseShape();
+    if (name == 'Font') {
+      selected == null
+          ? showMessage(context, 'Tap an item to change its font.')
+          : fontSheet(selected);
+    }
+    if (name == 'Style') {
+      selected == null
+          ? showMessage(context, 'Tap an item to change its color.')
+          : colorSheet(selected);
+    }
+    if (name == 'Connect') {
+      showMessage(context, 'Tap two items. Repeat to remove the line.');
+    }
   }
 
-  void finishDrawing(DragEndDetails details) {
-    if (selectedTool == 'Draw') {
-      currentStroke = null;
-      markChanged();
+  // ---------- style ----------
+  Future<void> fontSheet(CanvasItem item) async {
+    var size = item.fontSize;
+    var bold = item.bold;
+    final apply = await showModalBottomSheet<bool>(
+      context: context,
+      builder: (sheet) => StatefulBuilder(
+        builder: (_, setSheet) => SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(mainAxisSize: MainAxisSize.min, children: [
+              Text('Font size: ${size.round()}'),
+              Slider(
+                  min: 10,
+                  max: 36,
+                  value: size,
+                  onChanged: (v) => setSheet(() => size = v)),
+              SwitchListTile(
+                  title: const Text('Bold'),
+                  value: bold,
+                  onChanged: (v) => setSheet(() => bold = v)),
+              FilledButton(
+                  onPressed: () => Navigator.pop(sheet, true),
+                  child: const Text('Apply')),
+            ]),
+          ),
+        ),
+      ),
+    );
+    if (!mounted || apply != true) return;
+    saveHistory();
+    setState(() {
+      itemById(item.id)
+        ?..fontSize = size
+        ..bold = bold;
+    });
+  }
+
+  Future<void> colorSheet(CanvasItem item) async {
+    const colors = [
+      Color(0xFFE8DEFF),
+      Color(0xFFFFE0E5),
+      Color(0xFFDDF5E5),
+      Color(0xFFDDEEFF),
+      Color(0xFFFFF0C2),
+      Color(0xFFFFD9B8),
+      Color(0xFFFFFFFF),
+    ];
+    final color = await showModalBottomSheet<Color>(
+      context: context,
+      builder: (sheet) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.all(20),
+          child: Wrap(spacing: 14, runSpacing: 14, children: [
+            for (final c in colors)
+              InkWell(
+                onTap: () => Navigator.pop(sheet, c),
+                child: CircleAvatar(
+                    radius: 24,
+                    backgroundColor: Colors.black26,
+                    child: CircleAvatar(radius: 22, backgroundColor: c)),
+              ),
+          ]),
+        ),
+      ),
+    );
+    if (!mounted || color == null) return;
+    saveHistory();
+    setState(() => itemById(item.id)?.color = color);
+  }
+
+  // ---------- delete ----------
+  void deleteSelected() {
+    if (itemById(selectedId) == null) return;
+    saveHistory();
+    setState(() {
+      project!.items.removeWhere((e) => e.id == selectedId);
+      project!.connectors.removeWhere((c) => c.contains(selectedId));
+      selectedId = null;
+    });
+  }
+
+  double distanceToLine(Offset p, Offset a, Offset b) {
+    final ab = b - a;
+    if (ab.distanceSquared == 0) return (p - a).distance;
+    final t = (((p - a).dx * ab.dx + (p - a).dy * ab.dy) / ab.distanceSquared)
+        .clamp(0.0, 1.0);
+    return (p - (a + ab * t.toDouble())).distance;
+  }
+
+  void eraseAt(Offset point) {
+    final p = project!;
+    final reach = 14 / scale;
+    bool nearStroke(List<Offset> s) {
+      for (var i = 0; i < s.length; i++) {
+        if (distanceToLine(point, s[i], s[math.max(0, i - 1)]) < reach) {
+          return true;
+        }
+      }
+      return false;
+    }
+
+    bool nearLink(List<int> c) {
+      final a = itemById(c[0]), b = itemById(c[1]);
+      return a != null &&
+          b != null &&
+          distanceToLine(point, a.rect.center, b.rect.center) < reach;
+    }
+
+    final stroke = p.strokes.where(nearStroke).toList();
+    final item = stroke.isEmpty ? itemAt(point) : null;
+    final links = stroke.isEmpty && item == null
+        ? p.connectors.where(nearLink).toList()
+        : <List<int>>[];
+    if (stroke.isEmpty && item == null && links.isEmpty) return;
+
+    if (!historySaved) {
+      saveHistory();
+      historySaved = true;
+    }
+    setState(() {
+      p.strokes.removeWhere(stroke.contains);
+      p.connectors.removeWhere(links.contains);
+      if (item != null) {
+        p.items.remove(item);
+        p.connectors.removeWhere((c) => c.contains(item.id));
+      }
+      selectedId = null;
+    });
+  }
+
+  // ---------- gestures ----------
+  void onTap(Offset screen) {
+    final point = toCanvas(screen);
+    final item = itemAt(point);
+    switch (tool) {
+      case 'Node':
+        addItem(CanvasItemType.node, 'New Node', point);
+        break;
+      case 'Shapes':
+        addItem(CanvasItemType.shape, '', point);
+        break;
+      case 'Text':
+        askText('Add Text').then((text) {
+          if (mounted && text != null && text.isNotEmpty) {
+            addItem(CanvasItemType.text, text, point);
+          }
+        });
+        break;
+      case 'Erase':
+        historySaved = false;
+        eraseAt(point);
+        break;
+      case 'Draw':
+        break;
+      case 'Connect':
+        connect(item);
+        break;
+      default:
+        final again = item != null && item.id == selectedId;
+        setState(() => selectedId = item?.id);
+        if (item == null) return;
+        if (tool == 'Font') {
+          fontSheet(item);
+        } else if (tool == 'Style') {
+          colorSheet(item);
+        } else if (again) {
+          editText(item);
+        }
+    }
+  }
+
+  void connect(CanvasItem? item) {
+    if (item == null) return;
+    if (connectFromId == null || connectFromId == item.id) {
+      setState(() => connectFromId = item.id);
+      return;
+    }
+    saveHistory();
+    setState(() {
+      final links = project!.connectors;
+      final before = links.length;
+      links.removeWhere(
+              (c) => c.contains(connectFromId) && c.contains(item.id));
+      if (links.length == before) links.add([connectFromId!, item.id]);
+      connectFromId = null;
+    });
+  }
+
+  void onScaleStart(ScaleStartDetails d) {
+    historySaved = false;
+    lastPoint = d.localFocalPoint;
+    startScale = scale;
+    if (d.pointerCount > 1) {
+      drag = _Drag.zoom;
+      return;
+    }
+    final point = toCanvas(downPoint);
+    if (tool == 'Draw') {
+      saveHistory();
+      project!.strokes.add([point]);
+      drag = _Drag.draw;
+    } else if (tool == 'Erase') {
+      drag = _Drag.erase;
+      eraseAt(point);
+    } else {
+      final selected = itemById(selectedId);
+      if (selected != null &&
+          (point - selected.rect.bottomRight).distance < 24 / scale) {
+        drag = _Drag.resize;
+        return;
+      }
+      final item = itemAt(point);
+      if (item != null) {
+        setState(() => selectedId = item.id);
+        drag = _Drag.move;
+      } else {
+        drag = _Drag.pan;
+      }
+    }
+  }
+
+  void onScaleUpdate(ScaleUpdateDetails d) {
+    final change = d.localFocalPoint - lastPoint;
+    lastPoint = d.localFocalPoint;
+    final item = itemById(selectedId);
+    if (drag == _Drag.zoom) {
+      pan += change;
+      zoomTo(startScale * d.scale, d.localFocalPoint);
+      return;
+    }
+    if ((drag == _Drag.move || drag == _Drag.resize) && !historySaved) {
+      saveHistory();
+      historySaved = true;
+    }
+    setState(() {
+      if (drag == _Drag.pan) pan += change;
+      if (drag == _Drag.move) item?.position += change / scale;
+      if (drag == _Drag.resize && item != null) {
+        item.width = math.max(60, item.width + change.dx / scale);
+        item.height = math.max(40, item.height + change.dy / scale);
+      }
+      if (drag == _Drag.draw) {
+        project!.strokes.last.add(toCanvas(d.localFocalPoint));
+      }
+    });
+    if (drag == _Drag.erase) eraseAt(toCanvas(d.localFocalPoint));
+  }
+
+  // ---------- menu ----------
+  Future<void> rename() async {
+    final name = await askText('Rename Project', project!.name);
+    if (!mounted || name == null || name.isEmpty) return;
+    setState(() {
+      project!.name = name;
+      project!.touch();
+    });
+  }
+
+  Future<void> share() async {
+    setState(() => selectedId = null);
+    await WidgetsBinding.instance.endOfFrame;
+    try {
+      final boundary = boundaryKey.currentContext!.findRenderObject()
+      as RenderRepaintBoundary;
+      final image = await boundary.toImage(pixelRatio: 2);
+      final data = await image.toByteData(format: ui.ImageByteFormat.png);
+      image.dispose();
+      await SharePlus.instance.share(ShareParams(
+        files: [
+          XFile.fromData(data!.buffer.asUint8List(), mimeType: 'image/png')
+        ],
+        fileNameOverrides: ['mind_map.png'],
+        subject: project!.name,
+      ));
+    } catch (_) {
+      if (mounted) showMessage(context, 'Could not share the canvas.');
     }
   }
 
   void clearCanvas() {
-    if (project == null) return;
-    if (project!.items.isEmpty && project!.connectors.isEmpty && project!.strokes.isEmpty) {
-      showMessage(context, 'Canvas is already empty.');
-      return;
-    }
-    project!.items.clear();
-    project!.connectors.clear();
-    project!.strokes.clear();
-    selectedItemId = null;
-    connectorStartId = null;
-    markChanged();
-    showMessage(context, 'Canvas cleared.');
-  }
-
-  Future<void> renameProject() async {
-    if (project == null) return;
-    final controller = TextEditingController(text: project!.name);
-    final result = await showDialog<String>(
-      context: context,
-      builder: (_) => AlertDialog(
-        title: const Text('Rename Project'),
-        content: TextField(controller: controller, autofocus: true, maxLength: 50, decoration: const InputDecoration(labelText: 'Project name')),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
-          FilledButton(onPressed: () => Navigator.pop(context, controller.text.trim()), child: const Text('Save')),
-        ],
-      ),
-    );
-    controller.dispose();
-    if (result == null || result.isEmpty) return;
+    saveHistory();
     setState(() {
-      project!.name = result;
-      project!.touch();
-      saved = false;
+      project!.items.clear();
+      project!.connectors.clear();
+      project!.strokes.clear();
+      selectedId = null;
+      connectFromId = null;
     });
+    showMessage(context, 'Canvas cleared. Press Undo to bring it back.');
   }
 
-  Future<void> shareProject() async {
-    if (project == null) return;
-    final text = '${project!.name}\nType: ${project!.type}\nItems: ${project!.items.length}\nConnectors: ${project!.connectors.length}';
-    try {
-      await SharePlus.instance.share(ShareParams(text: text, subject: project!.name));
-    } catch (_) {
-      showMessage(context, 'Sharing is not available on this device.');
+  // ---------- UI ----------
+  @override
+  Widget build(BuildContext context) {
+    if (project == null) {
+      return Center(
+        child: FilledButton.icon(
+          onPressed: () => widget.onCreate('Mind Map'),
+          icon: const Icon(Icons.add),
+          label: const Text('Create a Mind Map'),
+        ),
+      );
     }
+    return SafeArea(
+      child: Column(children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 4, 4, 4),
+          child: Row(children: [
+            Expanded(
+              child: InkWell(
+                onTap: rename,
+                child: Text(project!.name,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                        fontSize: 18, fontWeight: FontWeight.w800)),
+              ),
+            ),
+            IconButton(
+                tooltip: 'Undo',
+                onPressed: undoList.isEmpty
+                    ? null
+                    : () => restore(undoList, redoList),
+                icon: const Icon(Icons.undo)),
+            IconButton(
+                tooltip: 'Redo',
+                onPressed: redoList.isEmpty
+                    ? null
+                    : () => restore(redoList, undoList),
+                icon: const Icon(Icons.redo)),
+            PopupMenuButton<String>(
+              onSelected: (v) {
+                if (v == 'rename') rename();
+                if (v == 'fit') fitToScreen();
+                if (v == 'share') share();
+                if (v == 'clear') clearCanvas();
+              },
+              itemBuilder: (_) => const [
+                PopupMenuItem(value: 'rename', child: Text('Rename')),
+                PopupMenuItem(value: 'fit', child: Text('Fit to screen')),
+                PopupMenuItem(value: 'share', child: Text('Share as image')),
+                PopupMenuItem(value: 'clear', child: Text('Clear Canvas')),
+              ],
+            ),
+          ]),
+        ),
+        Expanded(
+          child: Row(children: [
+            toolBar(),
+            Expanded(child: canvasArea()),
+          ]),
+        ),
+      ]),
+    );
+  }
+
+  Widget toolBar() {
+    return Container(
+      width: 68,
+      margin: const EdgeInsets.only(left: 8, bottom: 8),
+      decoration: BoxDecoration(
+          color: lightPurple, borderRadius: BorderRadius.circular(18)),
+      child: ListView(children: [
+        for (final entry in tools.entries)
+          InkWell(
+            onTap: () => chooseTool(entry.key),
+            child: Container(
+              margin: const EdgeInsets.all(4),
+              padding: const EdgeInsets.symmetric(vertical: 8),
+              decoration: BoxDecoration(
+                  color: tool == entry.key ? Colors.white : null,
+                  borderRadius: BorderRadius.circular(12)),
+              child: Column(children: [
+                Icon(entry.value, color: Colors.black87),
+                Text(entry.key,
+                    style:
+                    const TextStyle(fontSize: 10, color: Colors.black87)),
+              ]),
+            ),
+          ),
+      ]),
+    );
+  }
+
+  Widget canvasArea() {
+    final selected = itemById(selectedId);
+    return Container(
+      margin: const EdgeInsets.fromLTRB(8, 0, 8, 8),
+      clipBehavior: Clip.antiAlias,
+      foregroundDecoration: BoxDecoration(
+          border: Border.all(color: Colors.black26),
+          borderRadius: BorderRadius.circular(18)),
+      decoration: BoxDecoration(borderRadius: BorderRadius.circular(18)),
+      child: LayoutBuilder(builder: (_, constraints) {
+        viewSize = constraints.biggest;
+        return Stack(children: [
+          Positioned.fill(
+            child: Listener(
+              onPointerDown: (e) => downPoint = e.localPosition,
+              onPointerSignal: (e) {
+                if (e is PointerScrollEvent) {
+                  zoomTo(scale * (e.scrollDelta.dy > 0 ? 0.9 : 1.1),
+                      e.localPosition);
+                }
+              },
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTapUp: (d) => onTap(d.localPosition),
+                onScaleStart: onScaleStart,
+                onScaleUpdate: onScaleUpdate,
+                onScaleEnd: (_) => setState(() => drag = _Drag.none),
+                child: RepaintBoundary(
+                  key: boundaryKey,
+                  child: ColoredBox(
+                    color: Colors.white,
+                    child: CustomPaint(
+                      painter: _LinkPainter(project!, scale, pan),
+                      foregroundPainter: _TopPainter(project!, scale, pan,
+                          selected, itemById(connectFromId)),
+                      child: Transform(
+                        transform: Matrix4.identity()
+                          ..translate(pan.dx, pan.dy)
+                          ..scale(scale, scale),
+                        child: Stack(
+                          clipBehavior: Clip.none,
+                          fit: StackFit.expand,
+                          children: [
+                            for (final item in project!.items)
+                              Positioned.fromRect(
+                                key: ValueKey(item.id),
+                                rect: item.rect,
+                                child: _ItemView(item),
+                              ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+          if (project!.items.isEmpty && project!.strokes.isEmpty)
+            const IgnorePointer(
+              child: Center(
+                child: Text('Choose a tool, then tap the canvas',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(color: Colors.black45)),
+              ),
+            ),
+          Positioned(
+            top: 8,
+            right: 8,
+            child: Card(
+              child: Column(children: [
+                IconButton(
+                    onPressed: () =>
+                        zoomTo(scale + 0.2, viewSize.center(Offset.zero)),
+                    icon: const Icon(Icons.add)),
+                TextButton(
+                    onPressed: () => setState(() {
+                      scale = 1;
+                      pan = Offset.zero;
+                    }),
+                    child: Text('${(scale * 100).round()}%')),
+                IconButton(
+                    onPressed: () =>
+                        zoomTo(scale - 0.2, viewSize.center(Offset.zero)),
+                    icon: const Icon(Icons.remove)),
+              ]),
+            ),
+          ),
+          if (selected != null)
+            Positioned(
+              bottom: 8,
+              left: 8,
+              right: 8,
+              child: Card(
+                child: Wrap(
+                  alignment: WrapAlignment.center,
+                  children: [
+                    for (final action in <(String, IconData, VoidCallback)>[
+                      ('Edit text', Icons.edit, () => editText(selected)),
+                      ('Font', Icons.format_size, () => fontSheet(selected)),
+                      ('Color', Icons.palette, () => colorSheet(selected)),
+                      ('Duplicate', Icons.copy, duplicateSelected),
+                      (
+                      'Bring to front',
+                      Icons.flip_to_front,
+                          () => changeLayer(toFront: true)
+                      ),
+                      (
+                      'Send to back',
+                      Icons.flip_to_back,
+                          () => changeLayer(toFront: false)
+                      ),
+                      ('Delete', Icons.delete, deleteSelected),
+                    ])
+                      IconButton(
+                          tooltip: action.$1,
+                          onPressed: action.$3,
+                          icon: Icon(action.$2)),
+                  ],
+                ),
+              ),
+            ),
+        ]);
+      }),
+    );
+  }
+}
+
+class _TextDialog extends StatefulWidget {
+  const _TextDialog({required this.title, required this.initial});
+  final String title;
+  final String initial;
+
+  @override
+  State<_TextDialog> createState() => _TextDialogState();
+}
+
+class _TextDialogState extends State<_TextDialog> {
+  late final controller = TextEditingController(text: widget.initial);
+
+  @override
+  void dispose() {
+    controller.dispose();
+    super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    final p = project;
-    if (p == null) {
-      return SafeArea(
-        child: Center(
-          child: FilledButton.icon(
-            onPressed: () => widget.onCreate('Mind Map'),
-            icon: const Icon(Icons.add),
-            label: const Text('Create a Mind Map'),
-          ),
-        ),
-      );
-    }
-
-    return SafeArea(
-      child: Column(
-        children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(12, 10, 8, 4),
-            child: Row(
-              children: [
-                const Expanded(
-                  child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                    Text('Mind Map & Diagram', style: TextStyle(fontSize: 20, fontWeight: FontWeight.w900)),
-                    Text('Turn your ideas into beautiful diagrams', style: TextStyle(fontSize: 11)),
-                  ]),
-                ),
-                FilledButton.icon(onPressed: _save, icon: const Icon(Icons.save_outlined), label: Text(saved ? 'Saved' : 'Save')),
-                PopupMenuButton<String>(
-                  onSelected: (value) {
-                    if (value == 'rename') renameProject();
-                    if (value == 'share') shareProject();
-                    if (value == 'clear') clearCanvas();
-                  },
-                  itemBuilder: (_) => const [
-                    PopupMenuItem(value: 'rename', child: Text('Rename')),
-                    PopupMenuItem(value: 'share', child: Text('Share')),
-                    PopupMenuItem(value: 'clear', child: Text('Clear Canvas')),
-                  ],
-                ),
-              ],
-            ),
-          ),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(12, 4, 12, 8),
-            child: InkWell(
-              onTap: renameProject,
-              borderRadius: BorderRadius.circular(14),
-              child: InputDecorator(
-                decoration: const InputDecoration(prefixIcon: Icon(Icons.edit_outlined), labelText: 'Project Name'),
-                child: Text(p.name, style: const TextStyle(fontWeight: FontWeight.w700)),
-              ),
-            ),
-          ),
-          Expanded(
-            child: Row(
-              children: [
-                _toolBar(),
-                Expanded(child: _canvas()),
-              ],
-            ),
-          ),
-        ],
-      ),
+    return AlertDialog(
+      title: Text(widget.title),
+      content: TextField(
+          controller: controller,
+          autofocus: true,
+          minLines: 1,
+          maxLines: 3,
+          maxLength: 120),
+      actions: [
+        TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Cancel')),
+        FilledButton(
+            onPressed: () => Navigator.pop(context, controller.text.trim()),
+            child: const Text('OK')),
+      ],
     );
-  }
-
-  void _save() {
-    if (project == null) return;
-    project!.touch();
-    setState(() => saved = true);
-    showSuccess(context, 'Project saved in the current frontend session.');
-  }
-
-  Widget _toolBar() {
-    return Container(
-      width: 76,
-      margin: const EdgeInsets.only(left: 10, bottom: 10),
-      decoration: BoxDecoration(color: lightPurple, borderRadius: BorderRadius.circular(22), border: Border.all(color: Colors.black26)),
-      child: ListView(
-        padding: const EdgeInsets.symmetric(vertical: 8),
-        children: tools.map((item) {
-          final tool = item[0] as String;
-          final active = selectedTool == tool;
-          return InkWell(
-            onTap: () => chooseTool(tool),
-            child: Container(
-              margin: const EdgeInsets.symmetric(horizontal: 5, vertical: 4),
-              padding: const EdgeInsets.symmetric(vertical: 8),
-              decoration: BoxDecoration(color: active ? Colors.white : Colors.transparent, borderRadius: BorderRadius.circular(12)),
-              child: Column(children: [Icon(item[1] as IconData, size: 24), const SizedBox(height: 3), Text(tool, style: const TextStyle(fontSize: 9))]),
-            ),
-          );
-        }).toList(),
-      ),
-    );
-  }
-
-  Widget _canvas() {
-    return Container(
-      margin: const EdgeInsets.fromLTRB(10, 0, 10, 10),
-      decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(22), border: Border.all(color: Colors.black26, width: 2)),
-      child: LayoutBuilder(
-        builder: (context, constraints) {
-          return GestureDetector(
-            behavior: HitTestBehavior.opaque,
-            onTapUp: (details) => onCanvasTap(details.localPosition),
-            onPanStart: startDrawing,
-            onPanUpdate: updateDrawing,
-            onPanEnd: finishDrawing,
-            child: Stack(
-              children: [
-                Positioned.fill(child: CustomPaint(painter: CanvasPainter(project: project!, zoom: zoom / 100))),
-                if (project!.items.isEmpty && project!.strokes.isEmpty)
-                  const Center(
-                    child: Column(mainAxisSize: MainAxisSize.min, children: [
-                      Icon(Icons.lightbulb_outline, size: 55, color: Color(0xFFB69BEF)),
-                      SizedBox(height: 12),
-                      Text('Start Creating!', style: TextStyle(fontSize: 20, fontWeight: FontWeight.w800)),
-                      SizedBox(height: 5),
-                      Text('Choose Node or Text, then tap anywhere on the canvas.'),
-                    ]),
-                  ),
-                ...project!.items.map(_buildItem),
-                Positioned(
-                  top: 12,
-                  right: 12,
-                  child: Container(
-                    decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(14), border: Border.all(color: Colors.black26)),
-                    child: Column(children: [
-                      IconButton(onPressed: () => setState(() => zoom = (zoom + 10).clamp(50, 200)), icon: const Icon(Icons.add)),
-                      Text('$zoom%'),
-                      IconButton(onPressed: () => setState(() => zoom = (zoom - 10).clamp(50, 200)), icon: const Icon(Icons.remove)),
-                    ]),
-                  ),
-                ),
-              ],
-            ),
-          );
-        },
-      ),
-    );
-  }
-
-  Widget _buildItem(CanvasItem item) {
-    final selected = selectedItemId == item.id || connectorStartId == item.id;
-    final scale = zoom / 100;
-    final left = (item.position.dx * scale).clamp(6.0, 700.0).toDouble();
-    final top = (item.position.dy * scale).clamp(6.0, 900.0).toDouble();
-    final base = GestureDetector(
-      onTap: () => _selectItem(item),
-      onPanUpdate: selectedTool == 'Select'
-          ? (details) {
-        item.position += details.delta / scale;
-        markChanged();
-      }
-          : null,
-      child: Container(
-        width: item.type == CanvasItemType.image ? 150 : 120,
-        height: item.type == CanvasItemType.image ? 105 : 62,
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-        decoration: BoxDecoration(
-          color: item.color,
-          borderRadius: item.type == CanvasItemType.shape && item.shape == CanvasShape.circle ? BorderRadius.circular(100) : BorderRadius.circular(14),
-          border: Border.all(color: selected ? purple : Colors.black26, width: selected ? 3 : 1),
-          boxShadow: const [BoxShadow(color: Colors.black12, blurRadius: 4, offset: Offset(1, 2))],
-        ),
-        child: item.type == CanvasItemType.image && item.imagePath != null
-            ? ClipRRect(borderRadius: BorderRadius.circular(8), child: Image.file(File(item.imagePath!), fit: BoxFit.cover))
-            : Center(child: Text(item.text, textAlign: TextAlign.center, style: TextStyle(fontWeight: item.bold ? FontWeight.w700 : FontWeight.w400, fontSize: item.fontSize))),
-      ),
-    );
-
-    Widget result = base;
-    if (item.type == CanvasItemType.shape && item.shape == CanvasShape.diamond) result = Transform.rotate(angle: 0.785398, child: base);
-    result = Transform.scale(scale: scale, alignment: Alignment.center, child: result);
-    return Positioned(left: left, top: top, child: result);
   }
 }
 
-class CanvasPainter extends CustomPainter {
-  final Project project;
-  final double zoom;
+class _ItemView extends StatelessWidget {
+  const _ItemView(this.item);
+  final CanvasItem item;
 
-  CanvasPainter({required this.project, required this.zoom});
+  @override
+  Widget build(BuildContext context) {
+    if (item.type == CanvasItemType.image) {
+      Widget broken(BuildContext c, Object e, StackTrace? s) =>
+          const Icon(Icons.broken_image);
+      return ClipRRect(
+        borderRadius: BorderRadius.circular(10),
+        child: kIsWeb
+            ? Image.network(item.imagePath!,
+            fit: BoxFit.cover, errorBuilder: broken)
+            : Image.file(File(item.imagePath!),
+            fit: BoxFit.cover, errorBuilder: broken),
+      );
+    }
+    final diamond = item.type == CanvasItemType.shape &&
+        item.shape == CanvasShape.diamond;
+    final label = Padding(
+      padding: EdgeInsets.symmetric(
+          horizontal: diamond ? item.width * 0.22 : 10,
+          vertical: diamond ? item.height * 0.22 : 6),
+      child: Center(
+        child: FittedBox(
+          fit: BoxFit.scaleDown,
+          child: ConstrainedBox(
+            constraints:
+            BoxConstraints(maxWidth: math.max(40, item.width - 20)),
+            child: Text(item.text,
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                    color: Colors.black87,
+                    fontSize: item.fontSize,
+                    fontWeight:
+                    item.bold ? FontWeight.bold : FontWeight.normal)),
+          ),
+        ),
+      ),
+    );
+    if (item.type == CanvasItemType.text) return label;
+    return CustomPaint(painter: _ShapePainter(item), child: label);
+  }
+}
 
-  Offset _center(CanvasItem item) => (item.position + Offset(60, item.type == CanvasItemType.image ? 52 : 31)) * zoom;
+class _ShapePainter extends CustomPainter {
+  _ShapePainter(this.item);
+  final CanvasItem item;
 
   @override
   void paint(Canvas canvas, Size size) {
-    final connectorPaint = Paint()..color = purple..strokeWidth = 2.5 * zoom..style = PaintingStyle.stroke;
-    for (final pair in project.connectors) {
-      CanvasItem? first;
-      CanvasItem? second;
-      for (final item in project.items) {
-        if (item.id == pair[0]) first = item;
-        if (item.id == pair[1]) second = item;
-      }
-      if (first != null && second != null) {
-        canvas.drawLine(_center(first!), _center(second!), connectorPaint);
-      }
+    final r = Offset.zero & size;
+    final path = Path();
+    if (item.type == CanvasItemType.node) {
+      path.addRRect(
+          RRect.fromRectAndRadius(r, Radius.circular(size.height / 2)));
+    } else if (item.shape == CanvasShape.circle) {
+      path.addOval(r);
+    } else if (item.shape == CanvasShape.diamond) {
+      path.addPolygon(
+          [r.topCenter, r.centerRight, r.bottomCenter, r.centerLeft], true);
+    } else {
+      path.addRect(r);
     }
+    canvas.drawPath(path, Paint()..color = item.color);
+    canvas.drawPath(
+        path,
+        Paint()
+          ..color = Colors.black54
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.5);
+  }
 
-    final strokePaint = Paint()..color = const Color(0xFF5B4B9A)..strokeWidth = 3 * zoom..style = PaintingStyle.stroke..strokeCap = StrokeCap.round;
-    for (final stroke in project.strokes) {
-      if (stroke.length < 2) continue;
-      final path = Path()..moveTo(stroke.first.dx * zoom, stroke.first.dy * zoom);
-      for (final point in stroke.skip(1)) path.lineTo(point.dx * zoom, point.dy * zoom);
-      canvas.drawPath(path, strokePaint);
+  @override
+  bool shouldRepaint(covariant CustomPainter oldDelegate) => true;
+}
+
+class _LinkPainter extends CustomPainter {
+  _LinkPainter(this.project, this.scale, this.pan);
+  final Project project;
+  final double scale;
+  final Offset pan;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    canvas.translate(pan.dx, pan.dy);
+    canvas.scale(scale);
+
+    // dotted grid
+    final dot = Paint()
+      ..color = Colors.black12
+      ..strokeWidth = 2
+      ..strokeCap = StrokeCap.round;
+    const gap = 30.0;
+    final start = -pan / scale;
+    final end = start + Offset(size.width, size.height) / scale;
+    canvas.drawPoints(
+        ui.PointMode.points,
+        [
+          for (var x = (start.dx / gap).floor() * gap; x < end.dx; x += gap)
+            for (var y = (start.dy / gap).floor() * gap; y < end.dy; y += gap)
+              Offset(x, y),
+        ],
+        dot);
+
+    final paint = Paint()
+      ..color = purple
+      ..strokeWidth = 2.5;
+    final byId = {for (final i in project.items) i.id: i};
+    for (final c in project.connectors) {
+      final a = byId[c[0]], b = byId[c[1]];
+      if (a != null && b != null) {
+        canvas.drawLine(a.rect.center, b.rect.center, paint);
+      }
     }
   }
 
   @override
-  bool shouldRepaint(covariant CanvasPainter oldDelegate) => true;
+  bool shouldRepaint(covariant CustomPainter oldDelegate) => true;
+}
+
+class _TopPainter extends CustomPainter {
+  _TopPainter(
+      this.project, this.scale, this.pan, this.selected, this.connectFrom);
+  final Project project;
+  final double scale;
+  final Offset pan;
+  final CanvasItem? selected;
+  final CanvasItem? connectFrom;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    canvas.translate(pan.dx, pan.dy);
+    canvas.scale(scale);
+    final pen = Paint()
+      ..color = const Color(0xFF5B4B9A)
+      ..strokeWidth = 3
+      ..strokeCap = StrokeCap.round
+      ..style = PaintingStyle.stroke;
+    for (final s in project.strokes) {
+      if (s.isEmpty) continue;
+      final path = Path()..moveTo(s.first.dx, s.first.dy);
+      for (final p in s) {
+        path.lineTo(p.dx, p.dy);
+      }
+      canvas.drawPath(path, pen);
+    }
+    final mark = Paint()
+      ..color = purple
+      ..strokeWidth = 2 / scale
+      ..style = PaintingStyle.stroke;
+    for (final item in [selected, connectFrom]) {
+      if (item != null) canvas.drawRect(item.rect.inflate(4), mark);
+    }
+    if (selected != null) {
+      canvas.drawCircle(
+          selected!.rect.bottomRight, 9 / scale, Paint()..color = purple);
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant CustomPainter oldDelegate) => true;
 }

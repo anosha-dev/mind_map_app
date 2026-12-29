@@ -79,17 +79,7 @@ class _MainScreenState extends State<MainScreen> {
       type: project.type,
     );
     for (final item in project.items) {
-      copy.items.add(CanvasItem(
-        id: item.id + 100000,
-        type: item.type,
-        text: item.text,
-        position: item.position,
-        color: item.color,
-        fontSize: item.fontSize,
-        bold: item.bold,
-        shape: item.shape,
-        imagePath: item.imagePath,
-      ));
+      copy.items.add(item.copy(id: item.id + 100000));
     }
     for (final pair in project.connectors) {
       copy.connectors.add([pair[0] + 100000, pair[1] + 100000]);
@@ -125,7 +115,6 @@ class _MainScreenState extends State<MainScreen> {
         ],
       ),
     );
-    controller.dispose();
     if (result == null || result.isEmpty) return;
     setState(() {
       project.name = result;

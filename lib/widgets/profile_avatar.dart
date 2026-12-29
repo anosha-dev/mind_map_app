@@ -1,6 +1,7 @@
 import 'dart:io';
 import 'package:flutter/material.dart';
 import '../utils/helpers.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 
 class ProfileAvatar extends StatelessWidget {
   final double size;
@@ -28,7 +29,7 @@ class ProfileAvatar extends StatelessWidget {
               ),
               child: path == null
                   ? Icon(Icons.person_rounded, size: size * .55, color: const Color(0xFF8A55E8))
-                  : Image.file(File(path), fit: BoxFit.cover),
+                  : (kIsWeb ? Image.network(path, fit: BoxFit.cover) : Image.file(File(path), fit: BoxFit.cover)),
             ),
             Positioned(
               right: -2,

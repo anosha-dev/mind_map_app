@@ -2,6 +2,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 import '../utils/helpers.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 
 class ReportBugScreen extends StatefulWidget {
   const ReportBugScreen({super.key});
@@ -89,8 +90,22 @@ class _ReportBugScreenState extends State<ReportBugScreen> {
                           ? const Column(mainAxisAlignment: MainAxisAlignment.center, children: [Icon(Icons.camera_alt_outlined, size: 45, color: purple), SizedBox(height: 8), Text('Tap to add image'), Text('or choose from gallery')])
                           : Stack(
                         children: [
-                          Positioned.fill(child: ClipRRect(borderRadius: BorderRadius.circular(18), child: Image.file(File(screenshotPath!), fit: BoxFit.cover))),
-                          const Positioned(right: 8, top: 8, child: CircleAvatar(backgroundColor: Colors.white, child: Icon(Icons.close))),
+                          Positioned.fill(
+                            child: ClipRRect(
+                              borderRadius: BorderRadius.circular(18),
+                              child: kIsWeb
+                                  ? Image.network(screenshotPath!, fit: BoxFit.cover)
+                                  : Image.file(File(screenshotPath!), fit: BoxFit.cover),
+                            ),
+                          ),
+                          const Positioned(
+                            right: 8,
+                            top: 8,
+                            child: CircleAvatar(
+                              backgroundColor: Colors.white,
+                              child: Icon(Icons.close),
+                            ),
+                          ),
                         ],
                       ),
                     ),
