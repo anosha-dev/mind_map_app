@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import '../models/project.dart';
 import '../models/project_record.dart';
 import '../utils/helpers.dart';
+import '../services/canvas_storage.dart';
 import 'canvas_tab.dart';
 import 'home_tab.dart';
 import 'projects_tab.dart';
@@ -18,8 +19,10 @@ class _MainScreenState extends State<MainScreen> {
   int index = 0;
   Project? activeProject;
   late final List<Project> projects;
+  final _storage = CanvasStorage();
+  bool _loading = true;
 
-  // keeps canvas drawings in memory while the app runs
+  // canvases opened from the Projects tab
   final Map<String, Project> _canvasProjects = {};
 
   @override
@@ -30,6 +33,40 @@ class _MainScreenState extends State<MainScreen> {
       Project(id: 'p2', name: 'Biology Mind Map', type: 'Diagram'),
       Project(id: 'p3', name: 'Biology Mind Map', type: 'Blank Canvas'),
     ];
+    _restore();
+  }
+
+  Future<void> _restore() async {
+    try {
+      final stored = await _storage.load();
+      if (stored == null) {
+        for (final p in projects) {
+          await _storage.save(p);
+        }
+      } else {
+        projects
+          ..clear()
+          ..addAll(stored.where((e) => !e.fromRecord).map((e) => e.project));
+        for (final e in stored.where((e) => e.fromRecord)) {
+          _canvasProjects[e.project.id] = e.project;
+        }
+      }
+    } catch (e) {
+      debugPrint('Canvas load failed: $e');
+    }
+    if (mounted) setState(() => _loading = false);
+  }
+
+  Future<void> _persist(Project project) async {
+    try {
+      await _storage.save(
+        project,
+        fromRecord: _canvasProjects.containsKey(project.id),
+      );
+    } catch (e) {
+      debugPrint('Canvas save failed: $e');
+      if (mounted) showMessage(context, 'Project could not be saved.');
+    }
   }
 
   void openProject(Project project) {
@@ -60,6 +97,7 @@ class _MainScreenState extends State<MainScreen> {
       activeProject = project;
       index = 1;
     });
+    if (appPreferences.autoSave) _persist(project);
   }
 
   void deleteProject(Project project) {
@@ -69,6 +107,7 @@ class _MainScreenState extends State<MainScreen> {
         activeProject = projects.isEmpty ? null : projects.first;
       }
     });
+    _storage.remove(project.id);
     showSuccess(context, 'Project deleted.');
   }
 
@@ -98,6 +137,7 @@ class _MainScreenState extends State<MainScreen> {
       copy.strokes.add(List<Offset>.from(stroke));
     }
     setState(() => projects.insert(0, copy));
+    _persist(copy);
     showSuccess(context, 'Project duplicated.');
   }
 
@@ -131,6 +171,7 @@ class _MainScreenState extends State<MainScreen> {
       project.name = result;
       project.touch();
     });
+    _persist(project);
   }
 
   void showNotifications() {
@@ -166,6 +207,9 @@ class _MainScreenState extends State<MainScreen> {
 
   @override
   Widget build(BuildContext context) {
+    if (_loading) {
+      return const Scaffold(body: Center(child: CircularProgressIndicator()));
+    }
     return Scaffold(
       body: IndexedStack(
         index: index,
@@ -181,7 +225,7 @@ class _MainScreenState extends State<MainScreen> {
             onProfile: () => setState(() => index = 3),
             onNotification: showNotifications,
           ),
-          CanvasTab(project: activeProject, onCreate: createProject),
+          CanvasTab(project: activeProject, onCreate: createProject, onSave: _persist),
           ProjectsTab(onOpenInCanvas: openRecordInCanvas),
           const ProfileTab(),
         ],

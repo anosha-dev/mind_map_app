@@ -1,8 +1,18 @@
 import 'package:flutter/material.dart';
 import '../utils/helpers.dart';
+import '../services/profile_service.dart';
 
 class SettingsScreen extends StatelessWidget {
   const SettingsScreen({super.key});
+
+  Future<void> _save(BuildContext context) async {
+    try {
+      await ProfileService().saveSettings(appPreferences.toMap());
+    } catch (e) {
+      debugPrint('Settings save failed: $e');
+      if (context.mounted) showMessage(context, 'Settings could not be saved. Check your internet.');
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -34,6 +44,7 @@ class SettingsScreen extends StatelessWidget {
                 appPreferences.setDarkMode(false);
                 appPreferences.setAutoSave(true);
                 showSuccess(context, 'Settings reset.');
+                _save(context);
               },
               icon: const Icon(Icons.restart_alt),
               label: const Text('Reset Settings'),
@@ -54,6 +65,7 @@ class SettingsScreen extends StatelessWidget {
         onChanged: (newValue) {
           onChanged(newValue);
           showMessage(context, '$title ${newValue ? 'enabled' : 'disabled'}.');
+          _save(context);
         },
         contentPadding: const EdgeInsets.symmetric(horizontal: 12),
         secondary: Container(padding: const EdgeInsets.all(9), decoration: BoxDecoration(color: const Color(0xFFF0E8FF), borderRadius: BorderRadius.circular(12)), child: Icon(icon, color: purple, size: 28)),

@@ -1,11 +1,15 @@
+import 'dart:typed_data';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 import '../utils/helpers.dart';
 import '../widgets/app_header.dart';
 import '../widgets/menu_tile.dart';
 import '../widgets/profile_avatar.dart';
+import '../services/profile_service.dart';
 import '../services/auth_service.dart';
 import 'about_screen.dart';
+import 'camera_capture_screen.dart';
 import 'my_profile_screen.dart';
 import 'report_bug_screen.dart';
 import 'settings_screen.dart';
@@ -30,11 +34,25 @@ class ProfileTab extends StatelessWidget {
       ),
     );
     if (source == null) return;
+    final Uint8List bytes;
     try {
-      final file = await ImagePicker().pickImage(source: source, imageQuality: 90);
-      if (file != null) appSession.setProfileImage(file.path);
+      final file = await pickImageFrom(context, source);
+      if (file == null) return;
+      bytes = await file.readAsBytes();
     } catch (_) {
       showMessage(context, 'Could not open the selected image source.');
+      return;
+    }
+    if (bytes.length > ProfileService.maxPhotoBytes) {
+      showMessage(context, 'This image is too large. Please choose a smaller one.');
+      return;
+    }
+    appSession.setProfileImage(bytes);
+    try {
+      await ProfileService().savePhoto(bytes);
+    } catch (e) {
+      debugPrint('Profile photo save failed: $e');
+      showMessage(context, 'Picture could not be saved. Check your internet and Firestore rules.');
     }
   }
 
@@ -57,7 +75,7 @@ class ProfileTab extends StatelessWidget {
                   children: [
                     ProfileAvatar(size: 85, onCamera: () => _changePhoto(context)),
                     const SizedBox(width: 14),
-                    Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text(appSession.name, style: const TextStyle(fontSize: 24, fontWeight: FontWeight.w900)), Text(appSession.email, style: const TextStyle(fontSize: 16))])),
+                    Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text(appSession.name, style: const TextStyle(fontSize: 24, fontWeight: FontWeight.w900, color: Color(0xFF1C1B1F))), Text(appSession.email, style: const TextStyle(fontSize: 16, color: Color(0xFF49454F)))])),
                   ],
                 ),
               ),

@@ -1,3 +1,4 @@
+import 'dart:typed_data';
 import 'package:flutter/material.dart';
 
 const purple = Color(0xFF6C4DD8);
@@ -7,7 +8,7 @@ const pageColor = Color(0xFFF7F7FC);
 class AppSession extends ChangeNotifier {
   String name = 'Name';
   String email = 'email address';
-  String? profileImagePath;
+  Uint8List? profileImageBytes;
 
   void setUser({required String newName, required String newEmail}) {
     name = newName;
@@ -15,15 +16,15 @@ class AppSession extends ChangeNotifier {
     notifyListeners();
   }
 
-  void setProfileImage(String? path) {
-    profileImagePath = path;
+  void setProfileImage(Uint8List? bytes) {
+    profileImageBytes = bytes;
     notifyListeners();
   }
 
   void clear() {
     name = 'Name';
     email = 'email address';
-    profileImagePath = null;
+    profileImageBytes = null;
     notifyListeners();
   }
 }
@@ -57,6 +58,25 @@ class AppPreferences extends ChangeNotifier {
 
   void setAutoSave(bool value) {
     autoSave = value;
+    notifyListeners();
+  }
+
+  Map<String, bool> toMap() => {
+    'galleryAccess': galleryAccess,
+    'notifications': notifications,
+    'cameraAccess': cameraAccess,
+    'darkMode': darkMode,
+    'autoSave': autoSave,
+  };
+
+  /// Applies saved settings. Anything missing goes back to its default.
+  void apply(Map<String, dynamic> saved) {
+    bool read(String key, bool fallback) => saved[key] is bool ? saved[key] as bool : fallback;
+    galleryAccess = read('galleryAccess', true);
+    notifications = read('notifications', true);
+    cameraAccess = read('cameraAccess', false);
+    darkMode = read('darkMode', false);
+    autoSave = read('autoSave', true);
     notifyListeners();
   }
 }

@@ -9,7 +9,8 @@ class CanvasTab extends StatefulWidget {
   final Project? project;
   final ValueChanged<String> onCreate;
 
-  const CanvasTab({super.key, required this.project, required this.onCreate});
+  const CanvasTab({super.key, required this.project, required this.onCreate, required this.onSave});
+  final ValueChanged<Project> onSave;
 
   @override
   State<CanvasTab> createState() => _CanvasTabState();
@@ -53,8 +54,8 @@ class _CanvasTabState extends State<CanvasTab> {
     final p = project;
     if (p == null) return;
     p.touch();
-    saved = false;
-    if (appPreferences.autoSave) saved = true;
+    saved = appPreferences.autoSave;
+    if (saved) widget.onSave(p);
     setState(() {});
   }
 
@@ -332,9 +333,8 @@ class _CanvasTabState extends State<CanvasTab> {
     if (result == null || result.isEmpty) return;
     setState(() {
       project!.name = result;
-      project!.touch();
-      saved = false;
     });
+    markChanged();
   }
 
   Future<void> shareProject() async {
@@ -418,8 +418,9 @@ class _CanvasTabState extends State<CanvasTab> {
   void _save() {
     if (project == null) return;
     project!.touch();
+    widget.onSave(project!);
     setState(() => saved = true);
-    showSuccess(context, 'Project saved in the current frontend session.');
+    showSuccess(context, 'Project saved.');
   }
 
   Widget _toolBar() {

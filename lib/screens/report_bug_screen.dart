@@ -1,7 +1,11 @@
-import 'dart:io';
+import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 import '../utils/helpers.dart';
+import '../services/bug_report_service.dart';
+import '../services/firestore_error.dart';
+import '../services/profile_service.dart';
+import 'camera_capture_screen.dart';
 
 class ReportBugScreen extends StatefulWidget {
   const ReportBugScreen({super.key});
@@ -12,19 +16,31 @@ class ReportBugScreen extends StatefulWidget {
 
 class _ReportBugScreenState extends State<ReportBugScreen> {
   final controller = TextEditingController();
-  String? screenshotPath;
+  Uint8List? screenshot;
   bool submitting = false;
 
   Future<void> pickScreenshot() async {
-    if (!appPreferences.galleryAccess) {
-      showMessage(context, 'Enable gallery access in Settings first.');
+    if (!appPreferences.cameraAccess && !appPreferences.galleryAccess) {
+      showMessage(context, 'Enable Camera or Gallery access in Settings first.');
       return;
     }
+    final source = await showModalBottomSheet<ImageSource>(
+      context: context,
+      builder: (sheetContext) => SafeArea(
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          if (appPreferences.cameraAccess) ListTile(leading: const Icon(Icons.camera_alt), title: const Text('Take Photo'), onTap: () => Navigator.pop(sheetContext, ImageSource.camera)),
+          if (appPreferences.galleryAccess) ListTile(leading: const Icon(Icons.photo_library), title: const Text('Choose from Gallery'), onTap: () => Navigator.pop(sheetContext, ImageSource.gallery)),
+        ]),
+      ),
+    );
+    if (source == null || !mounted) return;
     try {
-      final file = await ImagePicker().pickImage(source: ImageSource.gallery, imageQuality: 80);
-      if (file != null) setState(() => screenshotPath = file.path);
+      final file = await pickImageFrom(context, source);
+      if (file == null) return;
+      final bytes = await file.readAsBytes();
+      if (mounted) setState(() => screenshot = bytes);
     } catch (_) {
-      showMessage(context, 'Could not open the gallery.');
+      if (mounted) showMessage(context, 'Could not get the image.');
     }
   }
 
@@ -38,15 +54,27 @@ class _ReportBugScreenState extends State<ReportBugScreen> {
       showMessage(context, 'Your report must be 500 characters or less.');
       return;
     }
+    if (screenshot != null && screenshot!.length > ProfileService.maxPhotoBytes) {
+      showMessage(context, 'This image is too large. Please choose a smaller one.');
+      return;
+    }
     setState(() => submitting = true);
-    await Future<void>.delayed(const Duration(milliseconds: 500));
+    try {
+      await BugReportService().submit(text, screenshot);
+    } catch (e) {
+      debugPrint('Bug report failed: $e');
+      if (!mounted) return;
+      setState(() => submitting = false);
+      showMessage(context, friendlyFirestoreError(e));
+      return;
+    }
     if (!mounted) return;
     setState(() {
       submitting = false;
       controller.clear();
-      screenshotPath = null;
+      screenshot = null;
     });
-    showSuccess(context, 'Bug report submitted in the frontend demo.');
+    showSuccess(context, 'Bug report submitted.');
   }
 
   @override
@@ -79,23 +107,23 @@ class _ReportBugScreenState extends State<ReportBugScreen> {
                   const Text('Attach Screenshot(Optional)', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800)),
                   const SizedBox(height: 12),
                   InkWell(
-                    onTap: screenshotPath == null ? pickScreenshot : () => setState(() => screenshotPath = null),
+                    onTap: screenshot == null ? pickScreenshot : () => setState(() => screenshot = null),
                     borderRadius: BorderRadius.circular(18),
                     child: Container(
                       height: 170,
                       width: double.infinity,
                       decoration: BoxDecoration(color: const Color(0xFFF8F4FF), borderRadius: BorderRadius.circular(18), border: Border.all(color: Colors.black26)),
-                      child: screenshotPath == null
-                          ? const Column(mainAxisAlignment: MainAxisAlignment.center, children: [Icon(Icons.camera_alt_outlined, size: 45, color: purple), SizedBox(height: 8), Text('Tap to add image'), Text('or choose from gallery')])
+                      child: screenshot == null
+                          ? const Column(mainAxisAlignment: MainAxisAlignment.center, children: [Icon(Icons.camera_alt_outlined, size: 45, color: purple), SizedBox(height: 8), Text('Tap to add image', style: TextStyle(color: Color(0xFF1C1B1F))), Text('camera or gallery', style: TextStyle(color: Color(0xFF49454F)))])
                           : Stack(
                         children: [
-                          Positioned.fill(child: ClipRRect(borderRadius: BorderRadius.circular(18), child: Image.file(File(screenshotPath!), fit: BoxFit.cover))),
+                          Positioned.fill(child: ClipRRect(borderRadius: BorderRadius.circular(18), child: Image.memory(screenshot!, fit: BoxFit.cover))),
                           const Positioned(right: 8, top: 8, child: CircleAvatar(backgroundColor: Colors.white, child: Icon(Icons.close))),
                         ],
                       ),
                     ),
                   ),
-                  if (screenshotPath != null) const Padding(padding: EdgeInsets.only(top: 8), child: Text('Tap the image to remove it.')),
+                  if (screenshot != null) const Padding(padding: EdgeInsets.only(top: 8), child: Text('Tap the image to remove it.')),
                 ]),
               ),
             ),
