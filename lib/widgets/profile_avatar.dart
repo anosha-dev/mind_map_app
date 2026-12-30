@@ -1,7 +1,5 @@
-import 'dart:io';
 import 'package:flutter/material.dart';
 import '../utils/helpers.dart';
-import 'package:flutter/foundation.dart' show kIsWeb;
 
 class ProfileAvatar extends StatelessWidget {
   final double size;
@@ -14,7 +12,7 @@ class ProfileAvatar extends StatelessWidget {
     return AnimatedBuilder(
       animation: appSession,
       builder: (context, _) {
-        final path = appSession.profileImagePath;
+        final bytes = appSession.profileImageBytes;
         return Stack(
           clipBehavior: Clip.none,
           children: [
@@ -27,9 +25,9 @@ class ProfileAvatar extends StatelessWidget {
                 shape: BoxShape.circle,
                 border: Border.all(color: Colors.white, width: 4),
               ),
-              child: path == null
+              child: bytes == null
                   ? Icon(Icons.person_rounded, size: size * .55, color: const Color(0xFF8A55E8))
-                  : (kIsWeb ? Image.network(path, fit: BoxFit.cover) : Image.file(File(path), fit: BoxFit.cover)),
+                  : Image.memory(bytes, fit: BoxFit.cover),
             ),
             Positioned(
               right: -2,
