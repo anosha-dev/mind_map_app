@@ -8,6 +8,7 @@ import 'package:flutter/rendering.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:share_plus/share_plus.dart';
 import '../models/project.dart';
+import '../services/canvas_sync.dart';
 import '../utils/helpers.dart';
 
 class CanvasTab extends StatefulWidget {
@@ -228,11 +229,14 @@ class _CanvasTabState extends State<CanvasTab> {
       final file = await picker.pickImage(
           source: ImageSource.gallery, maxWidth: 1600, imageQuality: 90);
       if (!mounted || file == null || project == null) return;
+      showMessage(context, 'Uploading image...');
+      final url = await uploadImage(file);
+      if (!mounted) return;
       addItem(CanvasItemType.image, '',
           toCanvas(viewSize.center(Offset.zero)),
-          imagePath: file.path);
+          imagePath: url);
     } catch (_) {
-      if (mounted) showMessage(context, 'Could not open the gallery.');
+       if (mounted) showMessage(context, 'Could not add the image.');
     }
   }
 
@@ -853,7 +857,7 @@ class _ItemView extends StatelessWidget {
           const Icon(Icons.broken_image);
       return ClipRRect(
         borderRadius: BorderRadius.circular(10),
-        child: kIsWeb
+        child: kIsWeb || item.imagePath!.startsWith('http')
             ? Image.network(item.imagePath!,
             fit: BoxFit.cover, errorBuilder: broken)
             : Image.file(File(item.imagePath!),

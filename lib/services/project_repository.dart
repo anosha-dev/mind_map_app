@@ -15,7 +15,7 @@ class DuplicateTitleException extends RepositoryException {
   DuplicateTitleException() : super('A project with this title already exists.');
 }
 
-/// ALL Firestore operations live here. Screens never touch Firestore.
+/// ALL project operations live here.
 class ProjectRepository {
   ProjectRepository({FirebaseFirestore? firestore, FirebaseAuth? auth})
       : _db = firestore ?? FirebaseFirestore.instance,
@@ -47,9 +47,10 @@ class ProjectRepository {
   }
 
   // ---------- CREATE ----------
-  Future<void> create(ProjectRecord record) async {
+  Future<String> create(ProjectRecord record) async {
     await _ensureUniqueTitle(record.title);
-    await _guard(() => _col.add(record.toMap(isNew: true)));
+    final ref = await _guard(() => _col.add(record.toMap(isNew: true)));
+    return ref.id;
   }
 
   // ---------- UPDATE ----------
@@ -61,6 +62,8 @@ class ProjectRepository {
   // ---------- DELETE ----------
   Future<void> delete(String id) async {
     await _guard(() => _col.doc(id).delete());
+    // also remove the saved diagram of this project
+    await _guard(() => _col.parent!.collection('canvases').doc(id).delete());
   }
 
   // ---------- helpers ----------

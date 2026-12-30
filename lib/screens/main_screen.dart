@@ -1,6 +1,9 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import '../models/project.dart';
 import '../models/project_record.dart';
+import '../services/canvas_sync.dart';
+import '../services/project_repository.dart';
 import '../utils/helpers.dart';
 import 'canvas_tab.dart';
 import 'home_tab.dart';
@@ -17,85 +20,128 @@ class MainScreen extends StatefulWidget {
 class _MainScreenState extends State<MainScreen> {
   int index = 0;
   Project? activeProject;
-  late final List<Project> projects;
+  final List<Project> projects = [];
 
-  // keeps canvas drawings in memory while the app runs
+  final canvasSync = CanvasSync();
+  final repo = ProjectRepository();
+  StreamSubscription<List<ProjectRecord>>? subscription;
+
   final Map<String, Project> _canvasProjects = {};
+  final Map<String, ProjectRecord> _records = {};
 
   @override
   void initState() {
     super.initState();
-    projects = [
-      Project(id: 'p1', name: 'Biology Mind Map', type: 'Mind Map'),
-      Project(id: 'p2', name: 'Biology Mind Map', type: 'Diagram'),
-      Project(id: 'p3', name: 'Biology Mind Map', type: 'Blank Canvas'),
-    ];
-  }
-
-  void openProject(Project project) {
-    setState(() {
-      activeProject = project;
-      index = 1;
+    subscription = repo.watchProjects().listen((records) {
+      if (!mounted) return;
+      setState(() {
+        _records
+          ..clear()
+          ..addAll({for (final r in records) r.id: r});
+        projects
+          ..clear()
+          ..addAll(records.map(_projectFor));
+        if (activeProject != null && !_records.containsKey(activeProject!.id)) {
+          activeProject = null;
+        }
+      });
+    }, onError: (_) {
+      if (mounted) showMessage(context, 'Could not load your projects.');
     });
   }
 
-  // opens a Firestore project in the canvas tab
-  void openRecordInCanvas(ProjectRecord record) {
+  @override
+  void dispose() {
+    subscription?.cancel();
+    canvasSync.dispose();
+    super.dispose();
+  }
+
+  Project _projectFor(ProjectRecord record) {
     final project = _canvasProjects.putIfAbsent(
       record.id,
           () => Project(id: record.id, name: record.title, type: record.type),
     );
     project.name = record.title;
-    openProject(project);
+    project.updatedAt = record.updatedAt ?? DateTime.now();
+    return project;
   }
 
-  void createProject(String type) {
-    final project = Project(
-      id: DateTime.now().microsecondsSinceEpoch.toString(),
-      name: '$type ${projects.where((p) => p.type == type).length + 1}',
-      type: type,
-    );
+  Future<void> openProject(Project project) async {
+    final ok = await canvasSync.open(project);
+    if (!mounted) return;
+    if (!ok) {
+      showMessage(context, 'Could not load the diagram. Check your internet.');
+      return;
+    }
     setState(() {
-      projects.insert(0, project);
       activeProject = project;
       index = 1;
     });
   }
 
-  void deleteProject(Project project) {
-    setState(() {
-      projects.remove(project);
-      if (activeProject == project) {
-        activeProject = projects.isEmpty ? null : projects.first;
-      }
-    });
-    showSuccess(context, 'Project deleted.');
+  void openRecordInCanvas(ProjectRecord record) {
+    openProject(_projectFor(record));
   }
 
-  void duplicateProject(Project project) {
-    final copy = Project(
-      id: DateTime.now().microsecondsSinceEpoch.toString(),
-      name: '${project.name} Copy',
-      type: project.type,
+  Future<Project> _newProject(String name, String type) async {
+    final record = ProjectRecord(
+      title: name,
+      description: 'Created from the canvas',
+      type: type,
+      status: ProjectStatus.active,
+      priority: 1,
+      isFavorite: false,
     );
-    for (final item in project.items) {
-      copy.items.add(item.copy(id: item.id + 100000));
+    final id = await repo.create(record);
+    return _canvasProjects.putIfAbsent(
+      id,
+          () => Project(id: id, name: name, type: type),
+    );
+  }
+
+  String _shortNumber() =>
+      '${DateTime.now().millisecondsSinceEpoch % 100000}';
+
+  Future<void> createProject(String type) async {
+    try {
+      final project = await _newProject('$type ${_shortNumber()}', type);
+      if (mounted) await openProject(project);
+    } catch (e) {
+      if (mounted) showMessage(context, '$e');
     }
-    for (final pair in project.connectors) {
-      copy.connectors.add([pair[0] + 100000, pair[1] + 100000]);
+  }
+
+  Future<void> deleteProject(Project project) async {
+    try {
+      await repo.delete(project.id);
+      if (mounted) showSuccess(context, 'Project deleted.');
+    } catch (e) {
+      if (mounted) showMessage(context, '$e');
     }
-    for (final stroke in project.strokes) {
-      copy.strokes.add(List<Offset>.from(stroke));
+  }
+
+  Future<void> duplicateProject(Project project) async {
+    if (!await canvasSync.open(project)) {
+      if (mounted) showMessage(context, 'Could not load the diagram.');
+      return;
     }
-    setState(() => projects.insert(0, copy));
-    showSuccess(context, 'Project duplicated.');
+    try {
+      final copy = await _newProject('Copy ${_shortNumber()}', project.type);
+      copy.items.addAll(project.items.map((e) => e.copy()));
+      copy.connectors.addAll(project.connectors.map((e) => List<int>.from(e)));
+      copy.strokes.addAll(project.strokes.map((e) => List<Offset>.from(e)));
+      if (mounted) await openProject(copy);
+    } catch (e) {
+      if (mounted) showMessage(context, '$e');
+    }
   }
 
   Future<void> renameProject(Project project) async {
     final controller = TextEditingController(text: project.name);
     final result = await showDialog<String>(
       context: context,
-      builder: (_) => AlertDialog(
+      builder: (dialog) => AlertDialog(
         title: const Text('Rename Project'),
         content: TextField(
           controller: controller,
@@ -105,21 +151,35 @@ class _MainScreenState extends State<MainScreen> {
         ),
         actions: [
           TextButton(
-            onPressed: () => Navigator.pop(context),
+            onPressed: () => Navigator.pop(dialog),
             child: const Text('Cancel'),
           ),
           FilledButton(
-            onPressed: () => Navigator.pop(context, controller.text.trim()),
+            onPressed: () => Navigator.pop(dialog, controller.text.trim()),
             child: const Text('Save'),
           ),
         ],
       ),
     );
-    if (result == null || result.isEmpty) return;
-    setState(() {
-      project.name = result;
-      project.touch();
-    });
+    final old = _records[project.id];
+    if (!mounted || old == null || result == null) return;
+    if (result.length < 2) {
+      showMessage(context, 'Name must have at least 2 characters.');
+      return;
+    }
+    try {
+      await repo.update(ProjectRecord(
+        id: old.id,
+        title: result,
+        description: old.description,
+        type: old.type,
+        status: old.status,
+        priority: old.priority,
+        isFavorite: old.isFavorite,
+      ));
+    } catch (e) {
+      if (mounted) showMessage(context, '$e');
+    }
   }
 
   void showNotifications() {
@@ -132,21 +192,10 @@ class _MainScreenState extends State<MainScreen> {
       builder: (_) => const SafeArea(
         child: Padding(
           padding: EdgeInsets.all(22),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                'Notifications',
-                style: TextStyle(fontSize: 24, fontWeight: FontWeight.w900),
-              ),
-              SizedBox(height: 16),
-              ListTile(
-                leading: Icon(Icons.check_circle_outline),
-                title: Text('Welcome to Mind Map & Diagram'),
-                subtitle: Text('Your frontend workspace is ready.'),
-              ),
-            ],
+          child: ListTile(
+            leading: Icon(Icons.check_circle_outline),
+            title: Text('Welcome to Mind Map & Diagram'),
+            subtitle: Text('Your workspace is ready.'),
           ),
         ),
       ),
@@ -177,13 +226,7 @@ class _MainScreenState extends State<MainScreen> {
       ),
       bottomNavigationBar: NavigationBar(
         selectedIndex: index,
-        onDestinationSelected: (value) {
-          if (value == 1 && activeProject == null) {
-            createProject('Mind Map');
-            return;
-          }
-          setState(() => index = value);
-        },
+        onDestinationSelected: (value) => setState(() => index = value),
         destinations: const [
           NavigationDestination(
             icon: Icon(Icons.home_outlined),
